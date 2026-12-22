@@ -1,0 +1,5 @@
+/bin/
+/buildy-server
+/data/
+*.test
+coverage.out
