@@ -20,6 +20,8 @@ import (
 	"github.com/buildytech/server/internal/httpapi"
 	"github.com/buildytech/server/internal/mcp"
 	"github.com/buildytech/server/internal/media"
+	"github.com/buildytech/server/internal/provider"
+	"github.com/buildytech/server/internal/runtime"
 	"github.com/buildytech/server/internal/secrets"
 	"github.com/buildytech/server/internal/service"
 	"github.com/buildytech/server/internal/store"
@@ -73,6 +75,7 @@ func runServe(args []string) error {
 		}
 	}
 
+	ctx := context.Background()
 	gate := entity.NewGate()
 	cat := catalog.NewDefaultRegistry()
 	expReg := export.NewRegistry()
@@ -83,16 +86,26 @@ func runServe(args []string) error {
 		return err
 	}
 
+	envSecrets := secrets.NewEnvProvider("")
+	roleRouter := provider.NewRoleRouter()
+	if err := roleRouter.Register(provider.NewXAIProvider(envSecrets)); err != nil {
+		return err
+	}
+	if err := roleRouter.Register(provider.NewOpenRouterProvider(envSecrets)); err != nil {
+		return err
+	}
+	roleRouter.ConfigureFromEnv(ctx, envSecrets)
+
 	svc := service.NewBuilderService(projStore, cat, gate, expReg, mediaStore)
-	mcpHandler := mcp.NewHandler(svc)
+	rt := runtime.NewService(roleRouter, cat, gate, projStore)
+	mcpHandler := mcp.NewHandler(svc, rt)
 
-	sec := secrets.NewEnvProvider("BUILDY_SERVER_")
-	ctx := context.Background()
-	bearer, _ := sec.Get(ctx, "BEARER_TOKEN")
-	basicUser, _ := sec.Get(ctx, "BASIC_AUTH_USER")
-	basicPass, _ := sec.Get(ctx, "BASIC_AUTH_PASSWORD")
+	serverSecrets := secrets.NewEnvProvider("BUILDY_SERVER_")
+	bearer, _ := serverSecrets.Get(ctx, "BEARER_TOKEN")
+	basicUser, _ := serverSecrets.Get(ctx, "BASIC_AUTH_USER")
+	basicPass, _ := serverSecrets.Get(ctx, "BASIC_AUTH_PASSWORD")
 
-	api := httpapi.NewServer(svc, mcpHandler, httpapi.AuthConfig{
+	api := httpapi.NewServer(svc, rt, mcpHandler, httpapi.AuthConfig{
 		BearerToken: bearer,
 		BasicUser:   basicUser,
 		BasicPass:   basicPass,

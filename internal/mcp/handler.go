@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/buildytech/server/internal/domain"
 	"github.com/buildytech/server/internal/export"
+	"github.com/buildytech/server/internal/runtime"
 	"github.com/buildytech/server/internal/service"
 )
 
@@ -37,14 +39,15 @@ type toolDefinition struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// Handler exposes BuilderService over JSON-RPC 2.0 MCP (/mcp).
+// Handler exposes BuilderService and optional runtime.Service over JSON-RPC 2.0 MCP (/mcp).
 type Handler struct {
 	svc *service.BuilderService
+	rt  *runtime.Service
 }
 
-// NewHandler creates an MCP HTTP handler backed by BuilderService.
-func NewHandler(svc *service.BuilderService) *Handler {
-	return &Handler{svc: svc}
+// NewHandler creates an MCP HTTP handler backed by BuilderService and optional runtime.Service.
+func NewHandler(svc *service.BuilderService, rt *runtime.Service) *Handler {
+	return &Handler{svc: svc, rt: rt}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +69,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Result: map[string]any{
 				"protocolVersion": ProtocolVersion,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "buildytech/server", "version": "0.1.0"},
+				"serverInfo":      map[string]any{"name": "buildytech/server", "version": "0.2.0"},
 			},
 		})
 	case "tools/list":
@@ -87,7 +90,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) toolList() []toolDefinition {
-	return []toolDefinition{
+	tools := []toolDefinition{
 		{
 			Name:        "catalog_list_blocks",
 			Description: "List all registered UI8Kit blocks and design variants.",
@@ -142,7 +145,29 @@ func (h *Handler) toolList() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "runtime_status",
+			Description: "Inspect AI runtime provider readiness and role routing table (never exposes secret values).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "runtime_run",
+			Description: "Execute a role-routed AI turn (ask, build, design, media) with fail-closed UI8Kit & Entity Gate validation.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"role"},
+				"properties": map[string]any{
+					"role":      map[string]any{"type": "string"},
+					"provider":  map[string]any{"type": "string"},
+					"model":     map[string]any{"type": "string"},
+					"projectId": map[string]any{"type": "string"},
+					"apply":     map[string]any{"type": "boolean"},
+					"prompt":    map[string]any{"type": "string"},
+				},
+			},
+		},
 	}
+	return tools
 }
 
 func (h *Handler) handleToolCall(w http.ResponseWriter, ctx context.Context, req rpcRequest) {
@@ -195,6 +220,21 @@ func (h *Handler) handleToolCall(w http.ResponseWriter, ctx context.Context, req
 		}
 		if err = json.Unmarshal(params.Arguments, &args); err == nil {
 			result, err = h.svc.ExportProject(ctx, args.ID, args.Target, export.Options{})
+		}
+	case "runtime_status":
+		if h.rt == nil {
+			err = errors.New("AI runtime is not enabled")
+		} else {
+			result = h.rt.Status(ctx)
+		}
+	case "runtime_run":
+		if h.rt == nil {
+			err = errors.New("AI runtime is not enabled")
+		} else {
+			var args runtime.RunRequest
+			if err = json.Unmarshal(params.Arguments, &args); err == nil {
+				result, err = h.rt.Run(ctx, args)
+			}
 		}
 	default:
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "unknown tool: " + params.Name}})
